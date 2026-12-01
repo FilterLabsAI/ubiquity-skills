@@ -72,7 +72,7 @@
     {"name": "Import Sources", "blurb": "Bring your own URLs or behavioral datasets into a feed.",
      "match": [{"exact": "/locations/api/v1/feeds/{feed_id}/sources/upload"}, {"exact": "/orchestrator/workflows/dataset-upload/trigger"}, {"exact": "/orchestrator/workflows/dataset-upload/{job_id}/status"}]},
     {"name": "Discovery Jobs", "blurb": "Launch, monitor and cancel agentic discovery work.",
-     "match": [{"exact": "/orchestrator/api/v1/jobs/create"}, {"exact": "/locations/api/v1/jobs/{job_id}"}, {"exact": "/locations/api/v1/jobs/{job_id}/status"}, {"exact": "/locations/api/v1/jobs"}, {"exact": "/locations/api/v1/jobs/count"}, {"exact": "/locations/api/v1/jobs/count/status/{status}"}, {"exact": "/orchestrator/jobs/{job_id}/async-status"}]},
+     "match": [{"exact": "/orchestrator/api/v1/jobs/create"}, {"exact": "/locations/api/v1/jobs/{job_id}"}, {"exact": "/orchestrator/workflows/{workflow_run_id}/cancel"}, {"exact": "/locations/api/v1/jobs/{job_id}/status"}, {"exact": "/locations/api/v1/jobs"}, {"exact": "/locations/api/v1/jobs/count"}, {"exact": "/locations/api/v1/jobs/count/status/{status}"}, {"exact": "/orchestrator/jobs/{job_id}/async-status"}]},
     {"name": "Understand", "blurb": "Per-feed chat with Ubi, plus artifact and metric data for the Data Browser.",
      "match": [{"exact": "/understand/chat/sessions"}, {"exact": "/understand/chat/sessions/{session_id}"}, {"exact": "/understand/chat/sessions/{session_id}/messages"}, {"exact": "/understand/artifacts/count/{feed_id}"}, {"exact": "/understand/artifacts/preview"}, {"exact": "/understand/metrics/preview"}]}
   ],
@@ -509,15 +509,22 @@
     },
     "GET /locations/api/v1/jobs/{job_id}": {
       "desc": "Poll a job's status and progress.",
+      "notes": ["In one observed test run, the response includes a `workflow_run_id` field once the job reaches `status: running` -- the id needed to cancel the job (see below). It is not present on jobs created before this field existed, and is absent from the job-create response while the job is still `pending`; not yet re-verified across multiple jobs whether `running` is the exact trigger or just a short delay after creation."],
       "fields": {"job_id": "Job id."},
       "responses": {
         "200": {"text": "Current job state.",
-                "shape": "{\n  \"id\": \"<string>\",\n  \"status\": \"<pending | running | completed | failed | cancelled>\",\n  \"progress\": <0-100>,\n  \"job_type\": \"curation\",\n  \"result_data\": ...,\n  \"pipeline_id\": \"<string>\"\n}"}
+                "shape": "{\n  \"id\": \"<string>\",\n  \"status\": \"<pending | running | completed | failed | cancelled>\",\n  \"progress\": <0-100>,\n  \"job_type\": \"curation\",\n  \"result_data\": ...,\n  \"pipeline_id\": \"<string>\",\n  \"workflow_run_id\": \"<string>\"\n}"}
       }
     },
+    "POST /orchestrator/workflows/{workflow_run_id}/cancel": {
+      "desc": "Cancel a running job. The current, supported way to stop a job.",
+      "notes": ["Takes the job's `workflow_run_id` (from `GET /locations/api/v1/jobs/{job_id}`), not the job's own `id`."],
+      "fields": {"workflow_run_id": "The job's workflow_run_id, not its job id."},
+      "responses": {"200": {"text": "Confirmation that the workflow was cancelled.", "shape": "{\n  \"status\": \"success\",\n  \"message\": \"Workflow <workflow_run_id> cancelled\"\n}"}}
+    },
     "PUT /locations/api/v1/jobs/{job_id}/status": {
-      "desc": "Cancel a job (only status=cancelled exercised).",
-      "notes": ["Only `status: \"cancelled\"` has been exercised."],
+      "desc": "Deprecated. Use POST /orchestrator/workflows/{workflow_run_id}/cancel instead.",
+      "notes": ["Superseded by the workflow cancel endpoint above; kept here for reference only."],
       "fields": {"job_id": "Job id."},
       "responses": {"200": {"text": "The job, echoed with `status` set to `cancelled` and `completed_at` set."}}
     },
