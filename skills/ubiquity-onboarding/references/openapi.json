@@ -271,11 +271,18 @@
       }
     },
     "/locations/api/v1/jobs/{job_id}": {
-      "get": {"summary": "Poll a job's status/progress", "parameters": [{"name": "job_id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "{id, status: pending|running|completed|failed|cancelled, progress (0-100), job_type, result_data, pipeline_id}"}}}
+      "get": {"summary": "Poll a job's status/progress", "parameters": [{"name": "job_id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "{id, status: pending|running|completed|failed|cancelled, progress (0-100), job_type, result_data, pipeline_id, workflow_run_id}. workflow_run_id is the id to pass to the cancel endpoint; absent on older jobs and absent from the job-create response while status is still pending. In one observed test run it was present by the time status reached running -- not yet re-verified across multiple jobs whether that is the exact trigger or just a short delay, so poll a few seconds after creation rather than assuming it's set on the first read."}}}
+    },
+    "/orchestrator/workflows/{workflow_run_id}/cancel": {
+      "post": {
+        "summary": "Cancel a running job, current endpoint (supersedes the old PUT .../jobs/{job_id}/status flow)",
+        "parameters": [{"name": "workflow_run_id", "in": "path", "required": true, "schema": {"type": "string"}, "description": "The job's workflow_run_id, read off GET /locations/api/v1/jobs/{job_id} -- not the job's own id."}],
+        "responses": {"200": {"description": "{status: success, message: 'Workflow <workflow_run_id> cancelled'}. A follow-up GET on the job shows status=cancelled with progress frozen at its last value."}}
+      }
     },
     "/locations/api/v1/jobs/{job_id}/status": {
       "put": {
-        "summary": "Cancel a job (only status=cancelled exercised)",
+        "summary": "DEPRECATED -- superseded by POST /orchestrator/workflows/{workflow_run_id}/cancel. Previously cancelled a job (only status=cancelled exercised); not re-tested after the API change, do not rely on it.",
         "parameters": [{"name": "job_id", "in": "path", "required": true, "schema": {"type": "string"}}],
         "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {"status": {"type": "string", "example": "cancelled"}}}}}},
         "responses": {"200": {"description": "job echoed with status=cancelled, completed_at set"}}

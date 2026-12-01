@@ -121,33 +121,47 @@ have the pipeline's current `feed_id`/`saved_search_id`/entities/vote
 context, but mirror the full sequence if you want to match the real client
 exactly.
 
-## Cancelling a job -- CONFIRMED, via the Jobs Management page
-Go to `https://ubiquity.filterlabs.ai/jobs` (top-level nav, separate from
-any single pipeline's Discover/Understand tabs -- it lists ALL jobs across
-ALL pipelines for the account, with Location/Status filters and summary
-counts). Each row has two icon-only buttons in the Actions column: an
-"eye" icon (view/inspect -- not yet explored) and an X icon with
-`text-warning` styling (cancel) -- scope lookups to
-`button.btn-ghost.btn-xs` and distinguish by the `text-warning` class, text
-content is empty on both.
+## Cancelling a job -- CONFIRMED, current endpoint uses `workflow_run_id`
+**The cancel API changed (confirmed live, replaces the old
+`PUT .../jobs/<job_id>/status` flow below).** A job object -- once the
+orchestrator has actually started it -- now carries a `workflow_run_id`
+field (a separate UUID from the job's own `id`). Cancelling requires
+TWO calls, in order:
 
-Clicking cancel triggers a native `confirm()` dialog ("Are you sure you
-want to cancel job <job_id>?") -- if driving this headlessly, override
-`window.confirm = () => true` BEFORE clicking, or the dialog silently
-blocks/auto-dismisses with no request sent. Confirmed on the wire:
-```
-PUT /api/locations/api/v1/jobs/<job_id>/status
-Content-Type: application/json
-{"status": "cancelled"}
-```
-`200 OK`, response echoes the job with `status: "cancelled"` and
-`progress` frozen at whatever it was when cancelled (does not reset to 0).
-A second fetch of `GET /api/locations/api/v1/jobs/<job_id>` afterwards also
-shows `completed_at` now set (cancellation counts as a terminal state) and
-`updated_at` bumped to the cancel time.
+1. `GET /api/locations/api/v1/jobs/<job_id>` -> read `workflow_run_id`
+   off the response. **Not present on older/historical jobs** (jobs
+   created before this field existed have no `workflow_run_id` key at
+   all), and confirmed absent from the `POST .../jobs/create` response
+   itself while `status: "pending"`. In the one test run so far it was
+   present by the time the job reached `status: "running"` -- reasoned
+   but not independently re-verified across multiple jobs that it's
+   tied specifically to the `running` transition rather than just a
+   short delay; poll a few seconds after creation and don't assume it's
+   set on the very first read. Don't confuse this with `pipeline_id`,
+   which also newly appears alongside it on the same object.
+2. `POST /api/orchestrator/workflows/<workflow_run_id>/cancel` (no
+   request body). `200 OK`:
+   ```json
+   {"status": "success", "message": "Workflow <workflow_run_id> cancelled"}
+   ```
+   A follow-up `GET /api/locations/api/v1/jobs/<job_id>` shows
+   `status: "cancelled"`, `progress` frozen at whatever it was when
+   cancelled (does not reset to 0) -- same terminal-state behavior as
+   the old endpoint.
 
-Same endpoint presumably accepts other status transitions (e.g. manually
-marking `"failed"`) but only `"cancelled"` was exercised.
+The Jobs Management page's cancel button (`https://ubiquity.filterlabs.ai/jobs`,
+the X icon with `text-warning` styling in the Actions column, behind a
+native `confirm()` dialog -- override `window.confirm = () => true` if
+driving headlessly) is presumed to now call this same two-step flow
+client-side rather than the old `PUT .../status` call; not independently
+re-confirmed via the UI click path after the backend change, only via
+direct API calls.
+
+**Old endpoint, superseded:** `PUT /api/locations/api/v1/jobs/<job_id>/status`
+with `{"status": "cancelled"}` was the previous mechanism (still
+documented here for history/rollback awareness) -- do not rely on it
+going forward; not re-tested after the change, so don't assume it still
+works.
 
 ## Tracking job progress
 Poll `GET /api/locations/api/v1/jobs/<job_id>` for `status`/`progress`, or
