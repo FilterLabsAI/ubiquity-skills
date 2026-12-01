@@ -121,6 +121,23 @@ have the pipeline's current `feed_id`/`saved_search_id`/entities/vote
 context, but mirror the full sequence if you want to match the real client
 exactly.
 
+**CONFIRMED: calling step 5 directly (skipping 1-4) works and returns a
+real `pending` job.** Pull the field values straight from one pipeline
+object out of `GET /api/locations/v1/pipelines` (see `ubiquity-auth`) --
+no UI, no steps 1-4 needed:
+- `location_uuid` <- pipeline's `search_filters.location_uuid`
+- `parsed_entities` <- pipeline's `search_filters.entities` (same array, unmodified)
+- `feed_id`, `pipeline_id` <- the pipeline's own `feed_id`/`id`
+- `search_query` <- the pipeline's `search_query`
+- `max_queries`/`max_sources`/`min_sources` <- the coverage level the user chose (Low shown above; ask which level if not specified)
+For a pipeline with `entity_count: 0` (nothing voted on yet), pass
+`vote_context: {"liked_entities": [], "disliked_entities": []}` -- empty
+arrays are accepted, no need to fetch entity votes first when there are
+none. Always still do the pre-launch running/pending check and confirm
+the coverage level with the user (per the rules above) before firing this
+call -- skipping steps 1-4 only skips redundant re-saves, not the
+confirm-before-launch gate.
+
 ## Cancelling a job -- CONFIRMED, current endpoint uses `workflow_run_id`
 **The cancel API changed (confirmed live, replaces the old
 `PUT .../jobs/<job_id>/status` flow below).** A job object -- once the
@@ -179,6 +196,16 @@ confirmed; the page likely filters client-side via its Location dropdown)
 and shows Status/Type/Location/Progress/Created/Updated/Results columns
 for every job on the account.
 
+**Checking what a job has found so far, WHILE it's still `running`**: the
+numeric stats in `result_data` (below) only exist once a job reaches a
+terminal status. For a progress check mid-run, fetch the feed's entities
+instead (`GET /api/locations/api/v1/feeds/<feed_id>/entities`, see
+`ubiquity-entity-review`) and compare each entity's `created_at` to the
+job's own `created_at` -- entities created at/after the job started are
+the ones it has produced so far. Don't try to filter by
+`metadata.discovery_job_id` on the entity -- that field is always the
+literal string `"redacted"`, never a real id.
+
 ## Decoding `result_data` on a completed job -- CONFIRMED
 A `completed` job's `result_data` field is base64-encoded JSON (decode
 with `base64.b64decode(...).decode()`), NOT present/meaningful while
@@ -217,6 +244,18 @@ queued even post-completion. Don't assume `sources_stored` is final the
 moment `status` becomes `completed` -- a few more entities can still land
 via the async safety net afterward. Use this breakdown when explaining a
 job's outcome to a user instead of just reporting `status: completed`.
+
+## Non-terminal status values and progress jumps -- CONFIRMED
+`status` is not limited to `pending`/`running` before it reaches a
+terminal state -- `"processing"` was observed as a distinct intermediate
+value late in a job's life. `progress` is also not linear: one job sat at
+`progress: 10` for roughly 50 minutes (status `running`, `updated_at`
+advancing the whole time -- healthy, not stalled) then jumped straight to
+`progress: 95` with `status: "processing"` on the very next poll, before
+reaching a terminal state shortly after. Don't infer a stall (or extrapolate
+a finish time) from a long flat stretch at a low `progress` value, and
+treat any status string other than the known terminal set as "still
+running, keep polling," not as an error.
 
 ## Terminal statuses -- IMPORTANT, more than just completed/failed/cancelled
 A job's `status` can also land on **`partial_failure`** as a genuine
@@ -260,3 +299,47 @@ described above piled up.
 Always poll asynchronously (every 30-60s) rather than blocking, and tell
 the user up front to expect a long wait (and the possibility of a stall)
 rather than silently hanging.
+
+**Scripting the poll loop with the `terminal` background tool**: run the
+polling script (a `while true; do curl ...; sleep 30; done` loop that
+exits on a terminal status) as the command passed DIRECTLY to
+`terminal(background=true, notify=true, heartbeat=...)`. Do NOT wrap it
+in `nohup ... &` inside that command -- `&` detaches the real process
+from the shell the tool is tracking, so the tracked session exits
+immediately (the `&` returns right away) and you stop getting
+heartbeats/the completion notification entirely, even though the detached
+process is still running untracked in the background. If you catch
+yourself doing this, kill the detached PID and relaunch the bare script
+as the background command itself.
+
+**Don't echo a heartbeat with no status change back to the user as a new
+chat message -- not even a one-line "still running, no change" note.**
+This is a hard rule, confirmed violated in practice: even after reading
+this exact paragraph, one session still sent a distinct chat reply to
+every single heartbeat (22+ consecutive messages, all saying some
+variant of "still 10%, no change") because it treated the generic
+tool-runtime instruction to "give a one-line status and end the turn"
+after a background notification as requiring a USER-VISIBLE reply every
+time. It does not -- ending the turn after a quiet heartbeat can mean
+emitting NO chat message at all; a long discovery job can sit at the
+same `progress` value for 20+ minutes straight (confirmed) while
+`updated_at` keeps advancing (healthy, not stalled -- see above), and
+relaying every heartbeat verbatim floods the chat with pure noise the
+user never asked to see turn-by-turn. Only send a user-visible message
+when one of these is true: (a) `status` or `progress` actually changed
+since the last update you sent, (b) the job reached a terminal state,
+or (c) you're flagging a genuine stall (see above). On every other
+heartbeat, silently note the observation and end the turn with no reply
+at all.
+
+**Concrete mechanism, since the rule above has been read and violated
+in the same session before**: before composing any reply to a heartbeat
+notification, explicitly compare `(status, progress)` from THIS
+heartbeat to the `(status, progress)` pair from the last heartbeat you
+actually sent a chat message about (not just the last heartbeat
+received). If they are equal, the correct action is to produce no
+assistant-visible text at all for that turn -- not a short one, not
+"no change," not an emoji. A string of 10+ heartbeats landing with an
+identical `(status, progress)` pair is the expected shape of a healthy
+long-running job, not a cue to narrate each one; the user already knows
+you're watching because they asked you to.
